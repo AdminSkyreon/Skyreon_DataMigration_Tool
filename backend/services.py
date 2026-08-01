@@ -23,6 +23,7 @@ from models import SchemaDefinition
 from sheet_names import SOURCE_SHEET, find_source_sheet, has_mapping_sheet
 from validation import (
     active_columns,
+    normalize_schema_columns,
     register_unique_values,
     target_column_names,
     transform_row,
@@ -292,39 +293,41 @@ def process_migration(job_id: str, jobs: dict[str, dict[str, Any]]) -> None:
     if not job:
         return
 
-    file_path = Path(job["source_file_path"])
-    ext = job["file_ext"]
-    schema_columns = normalize_schema_columns(job["schema"])
-    output_format = job["output_format"]
-    job_dir = file_path.parent
-
-    success_name = f"success.{output_format}"
-    error_name = f"errors.{output_format}"
-    success_path = job_dir / success_name
-    error_path = job_dir / error_name
-
-    job["status"] = "processing"
-    job["processed_rows"] = 0
-    job["success_count"] = 0
-    job["error_count"] = 0
-    job["error_breakdown"] = {}
-
-    target_headers = target_column_names(schema_columns)
-    source_headers = job.get("source_columns") or []
-    error_headers = [*source_headers, "Error"]
-
-    success_writer = create_output_writer(success_path, target_headers, output_format)
-    error_writer = create_output_writer(error_path, error_headers, output_format)
-
-    unique_trackers: dict[str, set[Any]] = {
-        column["target"]: set()
-        for column in active_columns(schema_columns)
-        if column.get("unique")
-    }
-    pk_state: dict[str, dict[str, int]] = {}
-    run_date = date.today()
+    success_writer = None
+    error_writer = None
 
     try:
+        file_path = Path(job["source_file_path"])
+        ext = job["file_ext"]
+        schema_columns = normalize_schema_columns(job["schema"])
+        output_format = job["output_format"]
+        job_dir = file_path.parent
+
+        success_name = f"success.{output_format}"
+        error_name = f"errors.{output_format}"
+        success_path = job_dir / success_name
+        error_path = job_dir / error_name
+
+        job["status"] = "processing"
+        job["processed_rows"] = 0
+        job["success_count"] = 0
+        job["error_count"] = 0
+        job["error_breakdown"] = {}
+
+        target_headers = target_column_names(schema_columns)
+        source_headers = job.get("source_columns") or []
+        error_headers = [*source_headers, "Error"]
+
+        success_writer = create_output_writer(success_path, target_headers, output_format)
+        error_writer = create_output_writer(error_path, error_headers, output_format)
+
+        unique_trackers: dict[str, set[Any]] = {
+            column["target"]: set()
+            for column in active_columns(schema_columns)
+            if column.get("unique")
+        }
+        pk_state: dict[str, dict[str, int]] = {}
+        run_date = date.today()
         for row in iter_file_rows(file_path, ext):
             row_errors = validate_row(
                 row, schema_columns, unique_trackers, source_headers, run_date
@@ -362,14 +365,16 @@ def process_migration(job_id: str, jobs: dict[str, dict[str, Any]]) -> None:
         job["status"] = "failed"
         job["error_message"] = str(exc)
         save_job_meta(job_id, job)
-        try:
-            success_writer.close()
-        except Exception:
-            pass
-        try:
-            error_writer.close()
-        except Exception:
-            pass
+        if success_writer is not None:
+            try:
+                success_writer.close()
+            except Exception:
+                pass
+        if error_writer is not None:
+            try:
+                error_writer.close()
+            except Exception:
+                pass
 
 
 def save_job_meta(job_id: str, job: dict[str, Any]) -> None:
