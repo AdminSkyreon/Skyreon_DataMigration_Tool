@@ -30,6 +30,17 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+## GitHub login (push changes)
+
+If `git push` fails with `could not read Username for 'https://github.com'`, log in once:
+
+```bash
+./scripts/github-login.sh
+git push -u origin master
+```
+
+The script installs GitHub CLI (`gh`) if needed, opens browser login, and configures git credentials.
+
 ## Workflow
 
 1. Upload a `.csv`, `.xlsx`, or `.xls` file
