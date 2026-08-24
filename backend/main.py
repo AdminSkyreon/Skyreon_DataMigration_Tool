@@ -24,6 +24,9 @@ from models import (
 )
 from state import jobs, uploads
 
+from pydantic import BaseModel
+from ifs_auth import IFSAuthManager, IFSAuthError
+
 ALLOWED_ORIGIN_REGEX = r"http://(localhost|127\.0\.0\.1)(:\d+)?"
 
 
@@ -341,3 +344,47 @@ def download_both(job_id: str) -> Response:
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="migration_results.zip"'},
     )
+
+
+class IFSConnectPayload(BaseModel):
+    client_id : str
+    client_secret : str
+    token_url : str
+    base_url : str
+
+
+@app.post('/api/ifs/connect')
+async def ifs_connect(payload : IFSConnectPayload):
+    try:
+        auth_mgr = IFSAuthManager(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            token_url= payload.token_url
+        )
+
+        token = await auth_mgr.get_token()
+
+        env_name = 'IFS Cloud'
+        if 'build.ifs.cloud' in payload.base_url:
+            env_name = payload.base_url.split('https://')[-1].split('.build.ifs.cloud')[0]
+        elif 'build.ifs.cloud' in payload.token_url:
+            env_name = payload.token_url.split('https://')[-1].split('.build.ifs.cloud')[0]
+
+        return {
+            'connected' : True,
+            'environment' : env_name,
+            'token_type' : auth_mgr._token_type,
+            'message' : f'Successfully authenticated with IFS cloud ({env_name})'
+        }
+
+    except IFSAuthError as exc:
+        raise HTTPException(
+            status_code = exc.status_code or 400,
+            detail = f'Authentication failed : {exc}'
+        ) from exc
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code = 400,
+            detail = f'Failed to connect to IFS: {exc}'
+        ) from exc
