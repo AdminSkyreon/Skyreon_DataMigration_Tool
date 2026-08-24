@@ -20,10 +20,10 @@ class IFSAuthManager:
     def __init__(self, client_id : str, client_secret : str, token_url: str):
 
         if not client_id or not client_id.strip():
-            raise ValueError('Client ID is requried')
+            raise ValueError('Client ID is required')
 
-        if not client_secret or not client_secret.stript():
-            raise ValueError('Client secret is requried')
+        if not client_secret or not client_secret.strip():
+            raise ValueError('Client secret is required')
 
         if not token_url or not token_url.strip():
             raise ValueError('Token URL is required')
@@ -47,11 +47,11 @@ class IFSAuthManager:
         payload = {
             'grant_type' : 'client_credentials',
             'client_id' : self.client_id,
-            'client_secret' : 'self.client_secret'
+            'client_secret' : self.client_secret 
         }
 
         headers = {
-            'Content-Type' : 'application/x-www-form-unlencoded',
+            'Content-Type' : 'application/x-www-form-urlencoded', 
             'Accept' : 'application/json'
         }
 
@@ -63,6 +63,7 @@ class IFSAuthManager:
                 message=f'Network error connecting to IFS token endpoint: {exc}',
                 details=str(exc)
             ) from exc
+
 
         if response.status_code != 200:
             error_description = response.text
@@ -92,6 +93,7 @@ class IFSAuthManager:
                 details=response.text
             ) from exc
 
+
         access_token = data.get('access_token')
         if not access_token:
             raise IFSAuthError(
@@ -101,11 +103,12 @@ class IFSAuthManager:
             )
 
         expires_in = data.get('expires_in', 3600)
-        self.token_type = data.get('token_type', 'Bearer')
+        self._token_type = data.get('token_type', 'Bearer') 
         self._access_token = access_token
         self._expires_at = time.time() + float(expires_in)
 
         return self._access_token
+
 
 
     def get_auth_headers(self) -> dict[str, str]:
