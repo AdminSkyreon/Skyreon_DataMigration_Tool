@@ -204,3 +204,32 @@ export async function connectIFS(
     body: JSON.stringify(credentials),
   });
 }
+
+
+export interface IFSSchemaPayload extends IFSCredentials {
+  projection?: string;
+  entity_set?: string;
+}
+
+export interface IFSSchemaResponse {
+  projection: string;
+  entity_set: string;
+  columns: SchemaColumn[];
+  total_columns: number;
+}
+
+export async function fetchIFSSchema(
+  payload: IFSSchemaPayload,
+): Promise<IFSSchemaResponse> {
+  return request<IFSSchemaResponse>("/api/ifs/schema", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      projection: payload.projection ?? "CustomerHandling.svc",
+      entity_set: payload.entity_set ?? "CustomerInfoSet",
+    }),
+  });
+}
+
+
