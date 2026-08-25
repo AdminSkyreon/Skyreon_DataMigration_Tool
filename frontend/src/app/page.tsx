@@ -164,8 +164,12 @@ export default function DashboardPage() {
   const [sourceMode, setSourceMode] = useState<SourceMode>("file");
   const [targetMode, setTargetMode] = useState<TargetMode>("ifs");
 
-  // IFS Credentials
+  // IFS State
   const [ifsCredentials, setIfsCredentials] = useState<IFSCredentials | null>(null);
+  const [ifsTargetInfo, setIfsTargetInfo] = useState<{
+    projection: string;
+    entitySet: string;
+  } | null>(null);
 
   // Source Data & Mapping State
   const [sourceData, setSourceData] = useState<UploadResponse | null>(null);
@@ -185,23 +189,81 @@ export default function DashboardPage() {
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Sync columns when source or template changes (for File / Database mode without IFS)
   useEffect(() => {
     if (!sourceData) {
-      setColumns([]);
+      if (targetMode !== "ifs") {
+        setColumns([]);
+      }
       return;
     }
+
+    if (targetMode === "ifs") {
+      // In IFS mode, keep the IFS target columns and auto-map source columns
+      if (columns.length > 0) {
+        setColumns((prevCols) =>
+          prevCols.map((col) => {
+            if (col.source && sourceData.columns.includes(col.source)) {
+              return col;
+            }
+            const match = sourceData.columns.find(
+              (src) =>
+                src.toLowerCase() === col.target.toLowerCase() ||
+                src.toLowerCase().replace(/[\s_-]/g, "") ===
+                  col.target.toLowerCase().replace(/[\s_-]/g, ""),
+            );
+            return {
+              ...col,
+              source: match ?? col.source ?? null,
+            };
+          }),
+        );
+      }
+      return;
+    }
+
     if (sourceMode === "database") {
       setColumns(
         sourceData.columns.map((name) => createDefaultColumn(name, name)),
       );
       return;
     }
+
     if (!template) {
       setColumns([]);
       return;
     }
+
     setColumns(applyMappingTemplate(template, sourceData.columns));
-  }, [sourceData, template, sourceMode]);
+  }, [sourceData, template, sourceMode, targetMode]);
+
+  // Handler when IFS Schema is fetched from $metadata
+  const handleIFSSchemaLoaded = useCallback(
+    (ifsColumns: SchemaColumn[], projectionName: string, entitySetName: string) => {
+      setError(null);
+      setIfsTargetInfo({ projection: projectionName, entitySet: entitySetName });
+
+      // If we already have source data, try matching source columns to IFS target names
+      if (sourceData) {
+        const mapped = ifsColumns.map((targetCol) => {
+          const match = sourceData.columns.find(
+            (src) =>
+              src.toLowerCase() === targetCol.target.toLowerCase() ||
+              src.toLowerCase().replace(/[\s_-]/g, "") ===
+                targetCol.target.toLowerCase().replace(/[\s_-]/g, ""),
+          );
+          return {
+            ...targetCol,
+            source: match ?? null,
+          };
+        });
+        setColumns(mapped);
+      } else {
+        setColumns(ifsColumns);
+      }
+    },
+    [sourceData],
+  );
 
   const mappedFromSourceCount = useMemo(
     () => columns.filter((column) => column.source || column.source_letter).length,
@@ -236,45 +298,61 @@ export default function DashboardPage() {
   const switchSourceMode = (mode: SourceMode) => {
     setSourceMode(mode);
     setSourceData(null);
-    setTemplate(null);
-    setTemplateFileName(null);
+    if (targetMode !== "ifs") {
+      setTemplate(null);
+      setTemplateFileName(null);
+      setColumns([]);
+    }
     setDatabaseTableName(null);
-    setColumns([]);
     setError(null);
   };
 
-  const handleSourceFile = useCallback(async (file: File) => {
+  const switchTargetMode = (mode: TargetMode) => {
+    setTargetMode(mode);
     setError(null);
-
-    if (!isSourceFile(file)) {
-      setError("Source file must be .csv, .xlsx, or .xls.");
-      return;
-    }
-
-    if (file.size > MAX_SIZE_MB * 1024 * 1024) {
-      setError(`Source file exceeds the ${MAX_SIZE_MB}MB limit.`);
-      return;
-    }
-
-    setIsUploadingSource(true);
-    try {
-      const result = await uploadFile(file);
-      setSourceData(result);
-      setDatabaseTableName(null);
-      if (result.mapping_columns?.length) {
-        applyTemplateFromColumns(
-          result.mapping_columns,
-          result.filename,
-          `${file.name} · Mapping sheet`,
-        );
+    if (mode === "file") {
+      setIfsTargetInfo(null);
+      if (!template) {
+        setColumns([]);
       }
-      sessionStorage.setItem(`upload:${result.upload_id}`, JSON.stringify(result));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Source upload failed.");
-    } finally {
-      setIsUploadingSource(false);
     }
-  }, [applyTemplateFromColumns]);
+  };
+
+  const handleSourceFile = useCallback(
+    async (file: File) => {
+      setError(null);
+
+      if (!isSourceFile(file)) {
+        setError("Source file must be .csv, .xlsx, or .xls.");
+        return;
+      }
+
+      if (file.size > MAX_SIZE_MB * 1024 * 1024) {
+        setError(`Source file exceeds the ${MAX_SIZE_MB}MB limit.`);
+        return;
+      }
+
+      setIsUploadingSource(true);
+      try {
+        const result = await uploadFile(file);
+        setSourceData(result);
+        setDatabaseTableName(null);
+        if (result.mapping_columns?.length && targetMode !== "ifs") {
+          applyTemplateFromColumns(
+            result.mapping_columns,
+            result.filename,
+            `${file.name} · Mapping sheet`,
+          );
+        }
+        sessionStorage.setItem(`upload:${result.upload_id}`, JSON.stringify(result));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Source upload failed.");
+      } finally {
+        setIsUploadingSource(false);
+      }
+    },
+    [applyTemplateFromColumns, targetMode],
+  );
 
   const handleTemplateFile = useCallback(async (file: File) => {
     setError(null);
@@ -344,6 +422,8 @@ export default function DashboardPage() {
           template: templateFileName,
           target_mode: targetMode,
           ifs_environment: ifsCredentials?.base_url,
+          ifs_projection: ifsTargetInfo?.projection,
+          ifs_entity_set: ifsTargetInfo?.entitySet,
         }),
       );
       router.push(`/migrate/${result.job_id}`);
@@ -354,8 +434,10 @@ export default function DashboardPage() {
   };
 
   const isBusy = isUploadingSource || isLoadingTemplate || isRunning || isDownloadingTemplate;
+
+  // Can run if we have source data AND columns mapped (in IFS mode or DB mode, separate template file is not required)
   const canRun =
-    sourceMode === "database"
+    targetMode === "ifs" || sourceMode === "database"
       ? Boolean(sourceData && columns.length > 0 && !isBusy)
       : Boolean(sourceData && template && columns.length > 0 && !isBusy);
 
@@ -382,7 +464,7 @@ export default function DashboardPage() {
         <div className="flex gap-2">
           <Button
             variant={targetMode === "ifs" ? "default" : "outline"}
-            onClick={() => setTargetMode("ifs")}
+            onClick={() => switchTargetMode("ifs")}
             disabled={isBusy}
             className="gap-2"
           >
@@ -391,7 +473,7 @@ export default function DashboardPage() {
           </Button>
           <Button
             variant={targetMode === "file" ? "default" : "outline"}
-            onClick={() => setTargetMode("file")}
+            onClick={() => switchTargetMode("file")}
             disabled={isBusy}
             className="gap-2"
           >
@@ -401,11 +483,12 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* IFS Authentication Card (When Target = IFS Cloud) */}
+      {/* IFS Authentication & Schema Discovery Panel (When Target = IFS Cloud) */}
       {targetMode === "ifs" && (
         <IFSAuthPanel
           disabled={isBusy}
           onConnectionChange={(creds) => setIfsCredentials(creds)}
+          onSchemaLoaded={handleIFSSchemaLoaded}
         />
       )}
 
@@ -449,34 +532,37 @@ export default function DashboardPage() {
               onDragState={setSourceDragging}
               onFile={(file) => void handleSourceFile(file)}
             />
-            <FileDropZone
-              title="2. Mapping Template (optional)"
-              description="Target column schema if not embedded in source file."
-              icon={<FileSpreadsheet className="size-5" />}
-              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              hint="Skip if your workbook already has a Mapping sheet."
-              fileName={templateFileName}
-              isDragging={templateDragging}
-              disabled={isBusy}
-              onDragState={setTemplateDragging}
-              onFile={(file) => void handleTemplateFile(file)}
-              footer={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  disabled={isBusy}
-                  onClick={() => void handleDownloadTemplate()}
-                >
-                  {isDownloadingTemplate ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Download className="size-4 mr-1.5" />
-                  )}
-                  Download template (Excel)
-                </Button>
-              }
-            />
+
+            {targetMode === "file" && (
+              <FileDropZone
+                title="2. Mapping Template (optional)"
+                description="Target column schema if not embedded in source file."
+                icon={<FileSpreadsheet className="size-5" />}
+                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                hint="Skip if your workbook already has a Mapping sheet."
+                fileName={templateFileName}
+                isDragging={templateDragging}
+                disabled={isBusy}
+                onDragState={setTemplateDragging}
+                onFile={(file) => void handleTemplateFile(file)}
+                footer={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="w-full"
+                    disabled={isBusy}
+                    onClick={() => void handleDownloadTemplate()}
+                  >
+                    {isDownloadingTemplate ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Download className="size-4 mr-1.5" />
+                    )}
+                    Download template (Excel)
+                  </Button>
+                }
+              />
+            )}
           </div>
         ) : (
           <DatabaseSourcePanel
