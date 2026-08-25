@@ -26,6 +26,7 @@ from state import jobs, uploads
 
 from pydantic import BaseModel
 from ifs_auth import IFSAuthManager, IFSAuthError
+from ifs_schema import fetch_ifs_schema
 
 ALLOWED_ORIGIN_REGEX = r"http://(localhost|127\.0\.0\.1)(:\d+)?"
 
@@ -387,4 +388,43 @@ async def ifs_connect(payload : IFSConnectPayload):
         raise HTTPException(
             status_code = 400,
             detail = f'Failed to connect to IFS: {exc}'
+        ) from exc
+
+
+class IFFSchemaRequestPayload(BaseModel):
+    client_id : str
+    client_secret:str
+    token_url : str
+    base_url : str
+    projection : str = 'CustomerHandling.svc'
+    entity_set : str = 'CustomerInfoSet'
+
+
+@app.post('/api/ifs/schema')
+async def ifs_schema(payload : IFFSchemaRequestPayload):
+    try:
+        auth_mgr = IFSAuthManager(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            token_url=payload.token_url
+        )
+
+        columns = await fetch_ifs_schema(
+            auth_manager=auth_mgr,
+            base_url=payload.base_url,
+            projection=payload.projection,
+            entity_set=payload.entity_set
+        )
+
+        return {
+            'projection' : payload.projection,
+            'entity_set' : payload.entity_set,
+            'columns' : columns,
+            'total_columns' : len(columns)
+        }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f'Failed to fetch IFS schema : {exc}'
         ) from exc
