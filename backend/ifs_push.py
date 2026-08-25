@@ -32,24 +32,69 @@ def read_success_rows(file_path: Path) -> list[dict[str, Any]]:
     finally:
         workbook.close()
 
-def clean_ifs_payload(raw_row: dict[str, Any]) -> dict[str, Any]:
+
+IFS_ENTITY_DEFAULTS: dict[str, dict[str, Any]] = {
+    "CustomerInfoSet": {
+        "PartyType": "Customer",
+        "DefaultDomain": True,
+        "IdentifierRefValidation": "None",
+        "OneTime": False,
+        "CustomerCategory": "Customer",
+        "ValidDataProcessingPurpose": True,
+    }
+}
+
+
+IFS_EXCLUDED_FIELDS = {
+    "luname", "keyref", "Objgrants", "Party", "Error", "row_status",
+    "VisibleDataSubConstColumn", "PictureId", "@odata.context", "@odata.etag"
+}
+
+def clean_ifs_payload(raw_row: dict[str, Any], entity_set: str = "CustomerInfoSet") -> dict[str, Any]:
     payload: dict[str, Any] = {}
+    
+    defaults = IFS_ENTITY_DEFAULTS.get(entity_set, {})
+
+    for def_key, def_val in defaults.items():
+        payload[def_key] = def_val
+
     for key, value in raw_row.items():
-        if not key or key == 'Error' or key.startswith('__'):
+        if not key or key in IFS_EXCLUDED_FIELDS or key.startswith("__"):
             continue
-        if value is None or str(value).strip() == '' or str(value).lower() == 'nan':
+        if value is None or str(value).strip() == "" or str(value).lower() == "nan":
             continue
         
         if isinstance(value, str):
-            if value.lower() in ('true', '1', 'yes'):
-                value = True if key.lower().startswith('is') or 'b2b' in key.lower() or 'flag' in key.lower() else value
-            elif value.lower() in ('false', '0', 'no'):
-                value = False if key.lower().startswith('is') or 'b2b' in key.lower() or 'flag' in key.lower() else value
-        elif isinstance(value, (int, float)) and (key.lower().startswith('is') or 'b2b' in key.lower()):
+            if value.lower() in ("true", "1", "yes", "y"):
+                if key.lower().startswith("is") or "b2b" in key.lower() or "flag" in key.lower() or "domain" in key.lower() or "onetime" in key.lower() or "purpose" in key.lower():
+                    value = True
+
+            elif value.lower() in ("false", "0", "no", "n"):
+                if key.lower().startswith("is") or "b2b" in key.lower() or "flag" in key.lower() or "domain" in key.lower() or "onetime" in key.lower() or "purpose" in key.lower():
+                    value = False
+
+        elif isinstance(value, (int, float)) and (
+            key.lower().startswith("is") or "b2b" in key.lower() or "domain" in key.lower() or "onetime" in key.lower()
+        ):
             value = bool(value)
 
+
+        if hasattr(value, "strftime"):
+            value = value.strftime("%Y-%m-%d")
+        elif isinstance(value, str) and "T" in value:
+            value = value.split("T")[0]
+
         payload[key] = value
+
+
+    if "Country" in payload and "CountryCode" not in payload:
+        payload["CountryCode"] = str(payload["Country"]).strip()
+
+    elif "CountryCode" in payload and "Country" not in payload:
+        payload["Country"] = str(payload["CountryCode"]).strip()
+
     return payload
+
 
 async def post_record_to_ifs(
     http_client: httpx.AsyncClient,
@@ -57,11 +102,13 @@ async def post_record_to_ifs(
     headers: dict[str, str],
     payload: dict[str, Any],
 ) -> tuple[bool, Optional[str]]:
+    
     try:
         response = await http_client.post(url, json=payload, headers=headers)
         if response.status_code in (200, 201):
             return True, None
         error_msg = response.text
+
         try:
             err_json = response.json()
             error_msg = (
@@ -69,11 +116,14 @@ async def post_record_to_ifs(
                 or err_json.get('message')
                 or response.text
             )
-        except Exception:
+        except Exception as e:
+            print(e)
             pass
         return False, f'HTTP {response.status_code}: {error_msg}'
+    
     except Exception as exc:
         return False, str(exc)
+
 
 async def execute_ifs_push(
     job_id: str,
@@ -83,6 +133,7 @@ async def execute_ifs_push(
     entity_set: str,
     success_file_path: Path,
 ) -> None:
+    
     push_state = ifs_push_jobs.setdefault(job_id, {
         'status': 'pushing',
         'total_rows': 0,
@@ -112,7 +163,7 @@ async def execute_ifs_push(
 
         async with httpx.AsyncClient(timeout=30.0) as http_client:
             for idx, raw_row in enumerate(rows, start=1):
-                payload = clean_ifs_payload(raw_row)
+                payload = clean_ifs_payload(raw_row, entity_set=entity_set)
                 
                 success, error_msg = await post_record_to_ifs(
                     http_client=http_client,
