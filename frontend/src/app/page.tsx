@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   CheckCircle2,
+  Cloud,
   Database,
   Download,
   FileSpreadsheet,
@@ -15,15 +16,26 @@ import {
 } from "lucide-react";
 
 import { DatabaseSourcePanel } from "@/components/database-source-panel";
+import { IFSAuthPanel } from "@/components/ifs-auth-panel";
 import { SchemaColumnCard } from "@/components/schema-column-card";
-import { downloadTargetTemplateExcel, parseTargetTemplate, startMigration, uploadFile } from "@/lib/api";
+import {
+  downloadTargetTemplateExcel,
+  parseTargetTemplate,
+  startMigration,
+  uploadFile,
+} from "@/lib/api";
 import {
   applyMappingTemplate,
   columnIndexToLetter,
   templateFromParsedColumns,
   type ColumnMappingTemplate,
 } from "@/lib/column-mapping";
-import { createDefaultColumn, type SchemaColumn, type UploadResponse } from "@/lib/types";
+import {
+  createDefaultColumn,
+  type IFSCredentials,
+  type SchemaColumn,
+  type UploadResponse,
+} from "@/lib/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -143,17 +155,30 @@ function FileDropZone({
 }
 
 type SourceMode = "file" | "database";
+type TargetMode = "file" | "ifs";
 
-export default function UploadPage() {
+export default function DashboardPage() {
   const router = useRouter();
+
+  // Mode Selection
   const [sourceMode, setSourceMode] = useState<SourceMode>("file");
+  const [targetMode, setTargetMode] = useState<TargetMode>("ifs");
+
+  // IFS Credentials
+  const [ifsCredentials, setIfsCredentials] = useState<IFSCredentials | null>(null);
+
+  // Source Data & Mapping State
   const [sourceData, setSourceData] = useState<UploadResponse | null>(null);
   const [template, setTemplate] = useState<ColumnMappingTemplate | null>(null);
   const [columns, setColumns] = useState<SchemaColumn[]>([]);
   const [templateFileName, setTemplateFileName] = useState<string | null>(null);
   const [databaseTableName, setDatabaseTableName] = useState<string | null>(null);
+
+  // Drag states
   const [sourceDragging, setSourceDragging] = useState(false);
   const [templateDragging, setTemplateDragging] = useState(false);
+
+  // Loading states
   const [isUploadingSource, setIsUploadingSource] = useState(false);
   const [isLoadingTemplate, setIsLoadingTemplate] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -317,6 +342,8 @@ export default function UploadPage() {
           upload_id: sourceData.upload_id,
           filename: sourceData.filename,
           template: templateFileName,
+          target_mode: targetMode,
+          ifs_environment: ifsCredentials?.base_url,
         }),
       );
       router.push(`/migrate/${result.job_id}`);
@@ -334,6 +361,7 @@ export default function UploadPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-6">
+      {/* Header Banner */}
       <div className="space-y-2 text-center">
         <p className="text-primary text-sm font-medium tracking-wide uppercase">
           Skyreon
@@ -341,92 +369,135 @@ export default function UploadPage() {
         <h1 className="text-3xl font-semibold tracking-tight">
           Data Migration Tool
         </h1>
-        <p className="text-muted-foreground mx-auto max-w-2xl">
-          Upload a file or connect to a database, map columns, then download
-          success and error sheets.
+        <p className="text-muted-foreground mx-auto max-w-2xl text-sm">
+          Migrate and validate data seamlessly from files or databases directly into IFS Cloud or Excel sheets.
         </p>
       </div>
 
-      <div className="flex justify-center gap-2">
-        <Button
-          variant={sourceMode === "file" ? "default" : "outline"}
-          onClick={() => switchSourceMode("file")}
-          disabled={isBusy}
-        >
-          <Upload className="size-4" />
-          Upload file
-        </Button>
-        <Button
-          variant={sourceMode === "database" ? "default" : "outline"}
-          onClick={() => switchSourceMode("database")}
-          disabled={isBusy}
-        >
-          <Database className="size-4" />
-          Database
-        </Button>
+      {/* Target Destination Switcher */}
+      <div className="flex flex-col items-center gap-2">
+        <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+          Target Destination
+        </p>
+        <div className="flex gap-2">
+          <Button
+            variant={targetMode === "ifs" ? "default" : "outline"}
+            onClick={() => setTargetMode("ifs")}
+            disabled={isBusy}
+            className="gap-2"
+          >
+            <Cloud className="size-4" />
+            IFS Cloud
+          </Button>
+          <Button
+            variant={targetMode === "file" ? "default" : "outline"}
+            onClick={() => setTargetMode("file")}
+            disabled={isBusy}
+            className="gap-2"
+          >
+            <FileSpreadsheet className="size-4" />
+            File Export (Excel / CSV)
+          </Button>
+        </div>
       </div>
 
-      {sourceMode === "file" ? (
-        <div className="flex flex-col gap-4 lg:flex-row">
-          <FileDropZone
-            title="1. Workbook / source file"
-            description="Excel with Source sheet (and optional Mapping sheet), or CSV."
-            icon={<FileSpreadsheet className="size-5" />}
-            accept=".csv,.xlsx,.xls"
-            hint={`Excel: Source + Mapping sheets in one file, or upload separately · max ${MAX_SIZE_MB}MB`}
-            fileName={sourceData?.filename ?? null}
-            isDragging={sourceDragging}
-            disabled={isBusy}
-            onDragState={setSourceDragging}
-            onFile={(file) => void handleSourceFile(file)}
-          />
-          <FileDropZone
-            title="2. Mapping template (optional)"
-            description="Only if Mapping sheet is in a separate file."
-            icon={<FileSpreadsheet className="size-5" />}
-            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            hint="Skip if your workbook already has a Mapping sheet."
-            fileName={templateFileName}
-            isDragging={templateDragging}
-            disabled={isBusy}
-            onDragState={setTemplateDragging}
-            onFile={(file) => void handleTemplateFile(file)}
-            footer={
-              <Button
-                variant="secondary"
-                size="sm"
-                className="w-full"
-                disabled={isBusy}
-                onClick={() => void handleDownloadTemplate()}
-              >
-                {isDownloadingTemplate ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <Download className="size-4" />
-                )}
-                Download target template (Excel)
-              </Button>
-            }
-          />
-        </div>
-      ) : (
-        <DatabaseSourcePanel
+      {/* IFS Authentication Card (When Target = IFS Cloud) */}
+      {targetMode === "ifs" && (
+        <IFSAuthPanel
           disabled={isBusy}
-          onLoaded={handleDatabaseLoaded}
-          onError={(message) => setError(message || null)}
+          onConnectionChange={(creds) => setIfsCredentials(creds)}
         />
       )}
 
+      {/* Source Ingestion Selector */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between border-b pb-2">
+          <h2 className="text-base font-semibold">Source Ingestion</h2>
+          <div className="flex gap-2">
+            <Button
+              variant={sourceMode === "file" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => switchSourceMode("file")}
+              disabled={isBusy}
+            >
+              <Upload className="size-3.5 mr-1" />
+              File Upload
+            </Button>
+            <Button
+              variant={sourceMode === "database" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => switchSourceMode("database")}
+              disabled={isBusy}
+            >
+              <Database className="size-3.5 mr-1" />
+              SQL Database
+            </Button>
+          </div>
+        </div>
+
+        {sourceMode === "file" ? (
+          <div className="flex flex-col gap-4 lg:flex-row">
+            <FileDropZone
+              title="1. Source Data File"
+              description="Excel (.xlsx, .xls) or CSV with data to migrate."
+              icon={<FileSpreadsheet className="size-5" />}
+              accept=".csv,.xlsx,.xls"
+              hint={`Excel or CSV file · max ${MAX_SIZE_MB}MB`}
+              fileName={sourceData?.filename ?? null}
+              isDragging={sourceDragging}
+              disabled={isBusy}
+              onDragState={setSourceDragging}
+              onFile={(file) => void handleSourceFile(file)}
+            />
+            <FileDropZone
+              title="2. Mapping Template (optional)"
+              description="Target column schema if not embedded in source file."
+              icon={<FileSpreadsheet className="size-5" />}
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              hint="Skip if your workbook already has a Mapping sheet."
+              fileName={templateFileName}
+              isDragging={templateDragging}
+              disabled={isBusy}
+              onDragState={setTemplateDragging}
+              onFile={(file) => void handleTemplateFile(file)}
+              footer={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  disabled={isBusy}
+                  onClick={() => void handleDownloadTemplate()}
+                >
+                  {isDownloadingTemplate ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Download className="size-4 mr-1.5" />
+                  )}
+                  Download template (Excel)
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <DatabaseSourcePanel
+            disabled={isBusy}
+            onLoaded={handleDatabaseLoaded}
+            onError={(message) => setError(message || null)}
+          />
+        )}
+      </div>
+
+      {/* Column Mapping Section */}
       {sourceData && columns.length > 0 && (
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <CardTitle className="text-lg">Column mapping</CardTitle>
+                <CardTitle className="text-lg">Column Mapping</CardTitle>
                 <CardDescription>
                   {columns.length} target column{columns.length === 1 ? "" : "s"}
                   {" · "}
-                  {mappedFromSourceCount} with source letter/column
+                  {mappedFromSourceCount} mapped from source
                   {" · "}
                   {defaultValueCount} with default values
                   {sourceMode === "database" && databaseTableName
@@ -437,7 +508,7 @@ export default function UploadPage() {
                 </CardDescription>
               </div>
               <Button variant="outline" size="sm" onClick={addColumn} disabled={isBusy}>
-                <Plus className="size-4" />
+                <Plus className="size-4 mr-1" />
                 Add column
               </Button>
             </div>
@@ -475,6 +546,7 @@ export default function UploadPage() {
         </Card>
       )}
 
+      {/* Action Footer */}
       <div className="flex flex-col items-center gap-3">
         <Button
           size="lg"
@@ -484,23 +556,24 @@ export default function UploadPage() {
         >
           {isRunning ? (
             <>
-              <Loader2 className="size-4 animate-spin" />
+              <Loader2 className="size-4 animate-spin mr-1.5" />
               Starting migration…
             </>
           ) : (
             <>
-              <Play className="size-4" />
-              Run migration
+              <Play className="size-4 mr-1.5" />
+              Validate &amp; Run Migration
             </>
           )}
         </Button>
+
         {sourceMode === "file" && !sourceData ? (
           <p className="text-muted-foreground text-sm">
-            Upload a workbook with a Source sheet (and Mapping sheet, or upload mapping separately).
+            Upload a source data file (.xlsx or .csv) to begin.
           </p>
         ) : sourceMode === "file" && sourceData && !template ? (
           <p className="text-muted-foreground text-sm">
-            Add a Mapping sheet to the workbook, or upload a mapping template file.
+            Add a Mapping sheet to your file or upload a mapping template.
           </p>
         ) : sourceMode === "database" && !sourceData ? (
           <p className="text-muted-foreground text-sm">
