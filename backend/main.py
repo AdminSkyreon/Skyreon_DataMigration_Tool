@@ -428,3 +428,92 @@ async def ifs_schema(payload : IFFSchemaRequestPayload):
             status_code=400,
             detail=f'Failed to fetch IFS schema : {exc}'
         ) from exc
+
+
+class IFSPushRequestPayload(BaseModel):
+    job_id: str
+    client_id: str
+    client_secret: str
+    token_url: str
+    base_url: str
+    projection: str = "CustomerHandling.svc"
+    entity_set: str = "CustomerInfoSet"
+
+
+@app.post("/api/ifs/push")
+async def ifs_push( payload: IFSPushRequestPayload, background_tasks: BackgroundTasks):
+
+    job = require_job(payload.job_id)
+
+    if job["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Job must be completed before pushing to IFS.")
+
+    success_path_str = job.get("success_output_path")
+
+    if not success_path_str:
+        ext = job.get("output_format", "xlsx")
+        success_path_str = str(services.UPLOADS_DIR / payload.job_id / f"success.{ext}")
+
+    success_path = Path(success_path_str)
+    
+    if not success_path.exists():
+        raise HTTPException(status_code=404, detail="Success output file not found.")
+
+    try:
+        from ifs_push import execute_ifs_push, ifs_push_jobs
+
+        auth_mgr = IFSAuthManager(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            token_url=payload.token_url,
+        )
+
+        ifs_push_jobs[payload.job_id] = {
+            "status": "pushing",
+            "total_rows": job.get("success_count", 0),
+            "pushed_count": 0,
+            "failed_count": 0,
+            "push_errors": [],
+            "error_message": None,
+        }
+
+        background_tasks.add_task(
+            execute_ifs_push,
+            payload.job_id,
+            auth_mgr,
+            payload.base_url,
+            payload.projection,
+            payload.entity_set,
+            success_path,
+        )
+
+        return {
+            "job_id": payload.job_id,
+            "status": "pushing",
+            "message": f"Started pushing {job.get('success_count', 0)} records to IFS Cloud ({payload.entity_set})",
+        }
+
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to start IFS push: {exc}") from exc
+
+
+@app.get("/api/ifs/push/status/{job_id}")
+def ifs_push_status(job_id: str):
+    """
+    Polls the progress of an ongoing IFS push.
+    """
+    from ifs_push import ifs_push_jobs
+
+    push_state = ifs_push_jobs.get(job_id)
+    if not push_state:
+        raise HTTPException(status_code=404, detail="No IFS push job found for this job ID.")
+
+    return {
+        "job_id": job_id,
+        "status": push_state["status"],
+        "total_rows": push_state["total_rows"],
+        "pushed_count": push_state["pushed_count"],
+        "failed_count": push_state["failed_count"],
+        "push_errors": push_state["push_errors"],
+        "error_message": push_state.get("error_message"),
+    }
