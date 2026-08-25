@@ -5,6 +5,7 @@ import type {
   UploadResponse,
 } from "./types";
 import { schemaToExport } from "./types";
+import type { IFSCredentials, IFSConnectResponse } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -191,4 +192,15 @@ export async function downloadMigrationFile(
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(objectUrl);
+}
+
+
+export async function connectIFS(
+  credentials: IFSCredentials,
+): Promise<IFSConnectResponse> {
+  return request<IFSConnectResponse>("/api/ifs/connect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(credentials),
+  });
 }

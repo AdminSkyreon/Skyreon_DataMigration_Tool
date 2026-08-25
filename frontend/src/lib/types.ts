@@ -96,3 +96,18 @@ export function schemaToExport(columns: SchemaColumn[]) {
     })),
   };
 }
+
+
+export interface IFSCredentials {
+  client_id: string;
+  client_secret: string;
+  token_url: string;
+  base_url: string;
+}
+
+export interface IFSConnectResponse {
+  connected: boolean;
+  environment: string;
+  token_type: string;
+  message: string;
+}
