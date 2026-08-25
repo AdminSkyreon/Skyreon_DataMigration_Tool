@@ -111,3 +111,19 @@ export interface IFSConnectResponse {
   token_type: string;
   message: string;
 }
+
+export interface IFSPushError {
+  row_index: number;
+  payload: Record<string, unknown>;
+  error_message: string;
+}
+
+export interface IFSPushStatus {
+  job_id: string;
+  status: "pushing" | "completed" | "failed";
+  total_rows: number;
+  pushed_count: number;
+  failed_count: number;
+  push_errors: IFSPushError[];
+  error_message: string | null;
+}

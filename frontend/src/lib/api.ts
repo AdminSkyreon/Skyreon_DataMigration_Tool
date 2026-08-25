@@ -232,4 +232,37 @@ export async function fetchIFSSchema(
   });
 }
 
+export interface IFSPushPayload extends IFSCredentials {
+  job_id: string;
+  projection?: string;
+  entity_set?: string;
+}
+
+export interface IFSPushStartResponse {
+  job_id: string;
+  status: string;
+  message: string;
+}
+
+export async function startIFSPush(
+  payload: IFSPushPayload,
+): Promise<IFSPushStartResponse> {
+  return request<IFSPushStartResponse>("/api/ifs/push", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      projection: payload.projection ?? "CustomerHandling.svc",
+      entity_set: payload.entity_set ?? "CustomerInfoSet",
+    }),
+  });
+}
+
+export async function getIFSPushStatus(
+  jobId: string,
+): Promise<import("./types").IFSPushStatus> {
+  return request<import("./types").IFSPushStatus>(`/api/ifs/push/status/${jobId}`);
+}
+
+
 
