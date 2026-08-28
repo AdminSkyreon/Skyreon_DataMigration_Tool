@@ -403,6 +403,9 @@ class IFFSchemaRequestPayload(BaseModel):
 @app.post('/api/ifs/schema')
 async def ifs_schema(payload : IFFSchemaRequestPayload):
     try:
+        from ifs_push import normalize_entity_set
+        norm_entity_set = normalize_entity_set(payload.entity_set)
+
         auth_mgr = IFSAuthManager(
             client_id=payload.client_id,
             client_secret=payload.client_secret,
@@ -413,12 +416,12 @@ async def ifs_schema(payload : IFFSchemaRequestPayload):
             auth_manager=auth_mgr,
             base_url=payload.base_url,
             projection=payload.projection,
-            entity_set=payload.entity_set
+            entity_set=norm_entity_set
         )
 
         return {
             'projection' : payload.projection,
-            'entity_set' : payload.entity_set,
+            'entity_set' : norm_entity_set,
             'columns' : columns,
             'total_columns' : len(columns)
         }
@@ -460,7 +463,10 @@ async def ifs_push( payload: IFSPushRequestPayload, background_tasks: Background
         raise HTTPException(status_code=404, detail="Success output file not found.")
 
     try:
-        from ifs_push import execute_ifs_push, ifs_push_jobs
+        from ifs_push import execute_ifs_push, ifs_push_jobs, normalize_entity_set
+
+        # Normalize entity_set: 'CustomerInfo' -> 'CustomerInfoSet', etc.
+        norm_entity_set = normalize_entity_set(payload.entity_set)
 
         auth_mgr = IFSAuthManager(
             client_id=payload.client_id,
@@ -483,14 +489,14 @@ async def ifs_push( payload: IFSPushRequestPayload, background_tasks: Background
             auth_mgr,
             payload.base_url,
             payload.projection,
-            payload.entity_set,
+            norm_entity_set,
             success_path,
         )
 
         return {
             "job_id": payload.job_id,
             "status": "pushing",
-            "message": f"Started pushing {job.get('success_count', 0)} records to IFS Cloud ({payload.entity_set})",
+            "message": f"Started pushing {job.get('success_count', 0)} records to IFS Cloud ({norm_entity_set})",
         }
 
     except Exception as exc:
