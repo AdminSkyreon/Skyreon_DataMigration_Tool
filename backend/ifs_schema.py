@@ -44,12 +44,31 @@ def parse_edmx_metadata(xml_content: str, target_entity_set: str = 'CustomerInfo
         raise ValueError('No Entity elements found in metadata XML')
 
     target_entity = None
-    target_name_candidate = target_entity_set.replace('Set', '').lower()
+    clean_target = target_entity_set.strip().lower()
+    clean_target_no_set = clean_target[:-3] if clean_target.endswith('set') else clean_target
 
+    # 1. First attempt: Resolve EntityType name from <EntitySet> container mapping
+    target_type_from_set = None
+    for es in root.iter():
+        if es.tag.endswith('EntitySet'):
+            es_name = es.attrib.get('Name', '').strip().lower()
+            if es_name == clean_target or es_name == clean_target + 'set' or es_name == clean_target_no_set + 'set':
+                full_type = es.attrib.get('EntityType', '')
+                if full_type:
+                    target_type_from_set = full_type.split('.')[-1].lower()
+                break
+
+    # 2. Match EntityType by exact names
     for et in entity_types:
-        name = et.attrib.get('Name', '')
+        name = et.attrib.get('Name', '').strip().lower()
 
-        if name.lower() == target_name_candidate or name.lower() in target_entity_set.lower():
+        # Exact match via EntitySet lookup
+        if target_type_from_set and name == target_type_from_set:
+            target_entity = et
+            break
+
+        # Exact match on EntityType name directly
+        if name == clean_target or name == clean_target_no_set or name + 'set' == clean_target:
             target_entity = et
             break
 
@@ -84,12 +103,13 @@ def parse_edmx_metadata(xml_content: str, target_entity_set: str = 'CustomerInfo
         max_length = int(max_len_str) if max_len_str and max_len_str.isdigit() else None
 
         is_key = name in key_props
+        is_single_key = is_key and len(key_props) == 1
 
         columns.append({
             'target' : name,
             'type' : map_edm_type(edm_type),
             'required' : not nullable or is_key,
-            'unique' : is_key,
+            'unique' : is_single_key,
             'is_pk' : False,
             'seed' : 1,
             'step' : 1,

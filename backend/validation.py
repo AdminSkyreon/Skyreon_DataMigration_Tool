@@ -213,7 +213,20 @@ def coerce_value(value: Any, column: dict[str, Any]) -> Any:
         if isinstance(value, date):
             return value.isoformat()
         text = str(value).strip()
-        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y/%m/%d"):
+        for fmt in (
+            "%Y-%m-%d",
+            "%d-%m-%Y",
+            "%m-%d-%Y",
+            "%m/%d/%Y",
+            "%d/%m/%Y",
+            "%Y/%m/%d",
+            "%d.%m.%Y",
+            "%Y.%m.%d",
+            "%d-%b-%Y",
+            "%d %b %Y",
+            "%d-%B-%Y",
+            "%d %B %Y",
+        ):
             try:
                 return datetime.strptime(text, fmt).date().isoformat()
             except ValueError:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import json
 from pathlib import Path
 from typing import Any, Optional
 import httpx
@@ -41,7 +42,15 @@ IFS_ENTITY_DEFAULTS: dict[str, dict[str, Any]] = {
         "OneTime": False,
         "CustomerCategory": "Customer",
         "ValidDataProcessingPurpose": True,
-    }
+    },
+    "CustomerInfoAddress": {
+        "PartyType": "Customer",
+        "DefaultDomain": True,
+    },
+    "CustomerInfoAddressSet": {
+        "PartyType": "Customer",
+        "DefaultDomain": True,
+    },
 }
 
 
@@ -81,17 +90,22 @@ def clean_ifs_payload(raw_row: dict[str, Any], entity_set: str = "CustomerInfoSe
 
         if hasattr(value, "strftime"):
             value = value.strftime("%Y-%m-%d")
-        elif isinstance(value, str) and "T" in value:
+        elif "date" in key.lower() and isinstance(value, str) and "T" in value:
             value = value.split("T")[0]
 
         payload[key] = value
 
 
-    if "Country" in payload and "CountryCode" not in payload:
-        payload["CountryCode"] = str(payload["Country"]).strip()
-
-    elif "CountryCode" in payload and "Country" not in payload:
-        payload["Country"] = str(payload["CountryCode"]).strip()
+    if "address" in entity_set.lower():
+        if "CountryCode" in payload and "Country" not in payload:
+            payload["Country"] = str(payload.pop("CountryCode")).strip()
+        elif "CountryCode" in payload and "Country" in payload:
+            payload.pop("CountryCode", None)
+    elif entity_set == "CustomerInfoSet":
+        if "Country" in payload and "CountryCode" not in payload:
+            payload["CountryCode"] = str(payload["Country"]).strip()
+        elif "CountryCode" in payload and "Country" not in payload:
+            payload["Country"] = str(payload["CountryCode"]).strip()
 
     return payload
 
@@ -101,27 +115,43 @@ async def post_record_to_ifs(
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
+    row_idx: int = 1,
 ) -> tuple[bool, Optional[str]]:
+    print(f"\n==================== [IFS PUSH] Row {row_idx} Target URL ====================")
+    print(f"URL: {url}")
+    print(f"Payload:\n{json.dumps(payload, indent=2, default=str)}")
     
     try:
         response = await http_client.post(url, json=payload, headers=headers)
+        print(f"==================== [IFS PUSH] Row {row_idx} Response ====================")
+        print(f"Status Code: {response.status_code}")
+        print(f"Response Headers: {dict(response.headers)}")
+        print(f"Response Body: {response.text}")
+        print(f"========================================================================\n")
+
         if response.status_code in (200, 201):
             return True, None
+            
         error_msg = response.text
-
         try:
             err_json = response.json()
-            error_msg = (
-                err_json.get('error', {}).get('message')
-                or err_json.get('message')
-                or response.text
-            )
-        except Exception as e:
-            print(e)
+            details = err_json.get('error', {}).get('details', [])
+            if details and isinstance(details, list) and len(details) > 0 and details[0].get('message'):
+                error_msg = details[0]['message']
+            else:
+                error_msg = (
+                    err_json.get('error', {}).get('message')
+                    or err_json.get('message')
+                    or response.text
+                )
+        except Exception:
             pass
         return False, f'HTTP {response.status_code}: {error_msg}'
     
     except Exception as exc:
+        print(f"==================== [IFS PUSH] Row {row_idx} Exception ====================")
+        print(f"Exception: {exc}")
+        print(f"========================================================================\n")
         return False, str(exc)
 
 
@@ -146,6 +176,7 @@ async def execute_ifs_push(
     try:
         rows = read_success_rows(success_file_path)
         push_state['total_rows'] = len(rows)
+        print(f"\n[IFS PUSH] Job {job_id}: Found {len(rows)} validated rows in {success_file_path.name}")
         
         if not rows:
             push_state['status'] = 'completed'
@@ -154,6 +185,9 @@ async def execute_ifs_push(
         token = await auth_manager.get_token()
         clean_base = base_url.strip().rstrip('/')
         target_url = f'{clean_base}/{projection}/{entity_set}'
+
+        print(f"[IFS PUSH] Target URL: {target_url}")
+        print(f"[IFS PUSH] OAuth Token acquired successfully (length: {len(token)})")
 
         headers = {
             'Authorization': f'Bearer {token}',
@@ -165,11 +199,18 @@ async def execute_ifs_push(
             for idx, raw_row in enumerate(rows, start=1):
                 payload = clean_ifs_payload(raw_row, entity_set=entity_set)
                 
+                # Smart sub-entity routing in IFS Projections (e.g. CustomerInfoSet(CustomerId='...')/CustomerInfoAddresses)
+                row_url = target_url
+                if "address" in entity_set.lower() and payload.get("CustomerId"):
+                    cust_id = payload["CustomerId"]
+                    row_url = f"{clean_base}/{projection}/CustomerInfoSet(CustomerId='{cust_id}')/CustomerInfoAddresses"
+
                 success, error_msg = await post_record_to_ifs(
                     http_client=http_client,
-                    url=target_url,
+                    url=row_url,
                     headers=headers,
                     payload=payload,
+                    row_idx=idx,
                 )
 
                 if success:
@@ -184,7 +225,9 @@ async def execute_ifs_push(
 
                 await asyncio.sleep(0.02)
 
+        print(f"[IFS PUSH] Job {job_id} Finished! Total: {push_state['total_rows']}, Succeeded: {push_state['pushed_count']}, Failed: {push_state['failed_count']}")
         push_state['status'] = 'completed'
     except Exception as exc:
+        print(f"[IFS PUSH] Job {job_id} Fatal Error: {exc}")
         push_state['status'] = 'failed'
         push_state['error_message'] = str(exc)
