@@ -24,6 +24,10 @@ from models import (
 )
 from state import jobs, uploads
 
+from pydantic import BaseModel
+from ifs_auth import IFSAuthManager, IFSAuthError
+from ifs_schema import fetch_ifs_schema
+
 ALLOWED_ORIGIN_REGEX = r"http://(localhost|127\.0\.0\.1)(:\d+)?"
 
 
@@ -341,3 +345,181 @@ def download_both(job_id: str) -> Response:
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="migration_results.zip"'},
     )
+
+
+class IFSConnectPayload(BaseModel):
+    client_id : str
+    client_secret : str
+    token_url : str
+    base_url : str
+
+
+@app.post('/api/ifs/connect')
+async def ifs_connect(payload : IFSConnectPayload):
+    try:
+        auth_mgr = IFSAuthManager(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            token_url= payload.token_url
+        )
+
+        token = await auth_mgr.get_token()
+
+        env_name = 'IFS Cloud'
+        if 'build.ifs.cloud' in payload.base_url:
+            env_name = payload.base_url.split('https://')[-1].split('.build.ifs.cloud')[0]
+        elif 'build.ifs.cloud' in payload.token_url:
+            env_name = payload.token_url.split('https://')[-1].split('.build.ifs.cloud')[0]
+
+        return {
+            'connected' : True,
+            'environment' : env_name,
+            'token_type' : auth_mgr._token_type,
+            'message' : f'Successfully authenticated with IFS cloud ({env_name})'
+        }
+
+    except IFSAuthError as exc:
+        raise HTTPException(
+            status_code = exc.status_code or 400,
+            detail = f'Authentication failed : {exc}'
+        ) from exc
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code = 400,
+            detail = f'Failed to connect to IFS: {exc}'
+        ) from exc
+
+
+class IFFSchemaRequestPayload(BaseModel):
+    client_id : str
+    client_secret:str
+    token_url : str
+    base_url : str
+    projection : str = 'CustomerHandling.svc'
+    entity_set : str = 'CustomerInfoSet'
+
+
+@app.post('/api/ifs/schema')
+async def ifs_schema(payload : IFFSchemaRequestPayload):
+    try:
+        from ifs_push import normalize_entity_set
+        norm_entity_set = normalize_entity_set(payload.entity_set)
+
+        auth_mgr = IFSAuthManager(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            token_url=payload.token_url
+        )
+
+        columns = await fetch_ifs_schema(
+            auth_manager=auth_mgr,
+            base_url=payload.base_url,
+            projection=payload.projection,
+            entity_set=norm_entity_set
+        )
+
+        return {
+            'projection' : payload.projection,
+            'entity_set' : norm_entity_set,
+            'columns' : columns,
+            'total_columns' : len(columns)
+        }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f'Failed to fetch IFS schema : {exc}'
+        ) from exc
+
+
+class IFSPushRequestPayload(BaseModel):
+    job_id: str
+    client_id: str
+    client_secret: str
+    token_url: str
+    base_url: str
+    projection: str = "CustomerHandling.svc"
+    entity_set: str = "CustomerInfoSet"
+
+
+@app.post("/api/ifs/push")
+async def ifs_push( payload: IFSPushRequestPayload, background_tasks: BackgroundTasks):
+
+    job = require_job(payload.job_id)
+
+    if job["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Job must be completed before pushing to IFS.")
+
+    success_path_str = job.get("success_output_path")
+
+    if not success_path_str:
+        ext = job.get("output_format", "xlsx")
+        success_path_str = str(services.UPLOADS_DIR / payload.job_id / f"success.{ext}")
+
+    success_path = Path(success_path_str)
+    
+    if not success_path.exists():
+        raise HTTPException(status_code=404, detail="Success output file not found.")
+
+    try:
+        from ifs_push import execute_ifs_push, ifs_push_jobs, normalize_entity_set
+
+        # Normalize entity_set: 'CustomerInfo' -> 'CustomerInfoSet', etc.
+        norm_entity_set = normalize_entity_set(payload.entity_set)
+
+        auth_mgr = IFSAuthManager(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            token_url=payload.token_url,
+        )
+
+        ifs_push_jobs[payload.job_id] = {
+            "status": "pushing",
+            "total_rows": job.get("success_count", 0),
+            "pushed_count": 0,
+            "failed_count": 0,
+            "push_errors": [],
+            "error_message": None,
+        }
+
+        background_tasks.add_task(
+            execute_ifs_push,
+            payload.job_id,
+            auth_mgr,
+            payload.base_url,
+            payload.projection,
+            norm_entity_set,
+            success_path,
+        )
+
+        return {
+            "job_id": payload.job_id,
+            "status": "pushing",
+            "message": f"Started pushing {job.get('success_count', 0)} records to IFS Cloud ({norm_entity_set})",
+        }
+
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to start IFS push: {exc}") from exc
+
+
+@app.get("/api/ifs/push/status/{job_id}")
+def ifs_push_status(job_id: str):
+    """
+    Polls the progress of an ongoing IFS push.
+    """
+    from ifs_push import ifs_push_jobs
+
+    push_state = ifs_push_jobs.get(job_id)
+    if not push_state:
+        raise HTTPException(status_code=404, detail="No IFS push job found for this job ID.")
+
+    return {
+        "job_id": job_id,
+        "status": push_state["status"],
+        "total_rows": push_state["total_rows"],
+        "pushed_count": push_state["pushed_count"],
+        "failed_count": push_state["failed_count"],
+        "push_errors": push_state["push_errors"],
+        "error_message": push_state.get("error_message"),
+    }

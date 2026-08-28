@@ -2,7 +2,8 @@
 .DS_Store
 
 # Backend
-backend/.venv/
+.env*
+.venv/
 backend/__pycache__/
 backend/**/*.pyc
 backend/.pytest_cache/

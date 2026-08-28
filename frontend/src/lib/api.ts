@@ -5,6 +5,7 @@ import type {
   UploadResponse,
 } from "./types";
 import { schemaToExport } from "./types";
+import type { IFSCredentials, IFSConnectResponse } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -192,3 +193,76 @@ export async function downloadMigrationFile(
   anchor.remove();
   URL.revokeObjectURL(objectUrl);
 }
+
+
+export async function connectIFS(
+  credentials: IFSCredentials,
+): Promise<IFSConnectResponse> {
+  return request<IFSConnectResponse>("/api/ifs/connect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(credentials),
+  });
+}
+
+
+export interface IFSSchemaPayload extends IFSCredentials {
+  projection?: string;
+  entity_set?: string;
+}
+
+export interface IFSSchemaResponse {
+  projection: string;
+  entity_set: string;
+  columns: SchemaColumn[];
+  total_columns: number;
+}
+
+export async function fetchIFSSchema(
+  payload: IFSSchemaPayload,
+): Promise<IFSSchemaResponse> {
+  return request<IFSSchemaResponse>("/api/ifs/schema", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      projection: payload.projection ?? "CustomerHandling.svc",
+      entity_set: payload.entity_set ?? "CustomerInfoSet",
+    }),
+  });
+}
+
+export interface IFSPushPayload extends IFSCredentials {
+  job_id: string;
+  projection?: string;
+  entity_set?: string;
+}
+
+export interface IFSPushStartResponse {
+  job_id: string;
+  status: string;
+  message: string;
+}
+
+export async function startIFSPush(
+  payload: IFSPushPayload,
+): Promise<IFSPushStartResponse> {
+  return request<IFSPushStartResponse>("/api/ifs/push", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      projection: payload.projection ?? "CustomerHandling.svc",
+      entity_set: payload.entity_set ?? "CustomerInfoSet",
+    }),
+  });
+}
+
+export async function getIFSPushStatus(
+  jobId: string,
+): Promise<import("./types").IFSPushStatus> {
+  return request<import("./types").IFSPushStatus>(`/api/ifs/push/status/${jobId}`);
+}
+
+
+

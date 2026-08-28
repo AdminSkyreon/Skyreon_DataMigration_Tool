@@ -96,3 +96,34 @@ export function schemaToExport(columns: SchemaColumn[]) {
     })),
   };
 }
+
+
+export interface IFSCredentials {
+  client_id: string;
+  client_secret: string;
+  token_url: string;
+  base_url: string;
+}
+
+export interface IFSConnectResponse {
+  connected: boolean;
+  environment: string;
+  token_type: string;
+  message: string;
+}
+
+export interface IFSPushError {
+  row_index: number;
+  payload: Record<string, unknown>;
+  error_message: string;
+}
+
+export interface IFSPushStatus {
+  job_id: string;
+  status: "pushing" | "completed" | "failed";
+  total_rows: number;
+  pushed_count: number;
+  failed_count: number;
+  push_errors: IFSPushError[];
+  error_message: string | null;
+}

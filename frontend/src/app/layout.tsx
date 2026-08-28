@@ -15,9 +15,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Skyreon | Data Migration Tool",
+  title: "Skyreon | Enterprise Data Migration Tool",
   description:
-    "Skyreon internal tool to upload Excel/CSV files, define dynamic target schemas, validate rows, and export success and error files.",
+    "Skyreon enterprise data migration platform to upload Excel/CSV or SQL data, auto-discover schemas, map fields, validate rules, and synchronize to IFS Cloud or Excel.",
 };
 
 export default function RootLayout({
@@ -30,9 +30,11 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="flex min-h-full flex-col">
+      <body className="flex min-h-full flex-col subtle-mesh-bg text-foreground">
         <AppHeader />
-        {children}
+        <div className="flex-1">
+          {children}
+        </div>
       </body>
     </html>
   );
